@@ -24,11 +24,12 @@
       if (raw && typeof raw === 'object') {
         return {
           grade: [7, 8, 9].includes(Number(raw.grade)) ? Number(raw.grade) : 8,
-          answers: raw.answers && typeof raw.answers === 'object' ? raw.answers : {}
+          answers: raw.answers && typeof raw.answers === 'object' ? raw.answers : {},
+          quizFilter: raw.quizFilter && typeof raw.quizFilter === 'object' ? raw.quizFilter : {}
         };
       }
     } catch (e) { /* ignore */ }
-    return { grade: 8, answers: {} };
+    return { grade: 8, answers: {}, quizFilter: {} };
   }
   function saveState() {
     try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
@@ -297,12 +298,18 @@
   }
 
   function renderQuiz(sub) {
+    const filter = state.quizFilter[sub.id];
+    const indices = (filter && filter.length) ? filter : sub.quiz.map((_, i) => i);
+    const shown = indices.map(i => ({ q: sub.quiz[i], i }));
+    const isFiltered = indices.length !== sub.quiz.length;
+    let answered = 0, right = 0;
+    shown.forEach(({ q, i }) => { const rec = state.answers[answerKey(sub.id, i)]; if (rec) { answered++; if (rec.ok) right++; } });
     const groups = [
       { type: 'choice', label: '选择题', items: [] },
       { type: 'fill', label: '填空题', items: [] },
       { type: 'answer', label: '解答题 / 综合题', items: [] }
     ];
-    sub.quiz.forEach((q, i) => {
+    shown.forEach(({ q, i }) => {
       const t = q.type || 'choice';
       const g = groups.find(x => x.type === t);
       if (g) g.items.push({ q, i });
@@ -337,8 +344,17 @@
       return `<div class="quiz-group"><h3 class="quiz-group-title">${g.label}<span>${g.items.length} 题</span></h3>${items}</div>`;
     }).join('');
     return `<div class="quiz-top">
-        <div class="quiz-score"><div><div class="big" id="quizBig">0 / ${sub.quiz.length}</div><div class="lab">答对题数 / 总题数</div></div><div class="lab" id="quizInfo">已答 0 题 · 正确率 —</div></div>
-        <button type="button" class="btn btn-ghost" data-reset-quiz>↺ 重做本学科</button>
+        <div class="quiz-score"><div><div class="big" id="quizBig">${right} / ${shown.length}</div><div class="lab">答对题数 / 当前题数${isFiltered ? '（随机抽题）' : ''}</div></div><div class="lab" id="quizInfo">已答 ${answered} 题 · 正确率 ${answered ? pct(right, answered) + '%' : '—'}</div></div>
+        <div class="quiz-controls">
+          <span class="qc-label">随机抽题检测：</span>
+          <select class="qc-select" id="quizCount">
+            <option value="10">10 题</option><option value="20">20 题</option><option value="30">30 题</option><option value="50">50 题</option><option value="0">全部题目</option>
+          </select>
+          <button type="button" class="btn btn-soft" data-random-quiz>🎲 随机抽题</button>
+          <button type="button" class="btn btn-ghost" data-quiz-all>显示全部</button>
+          ${isFiltered ? `<span class="qc-info">当前随机抽取 ${indices.length} / ${sub.quiz.length} 题，点“显示全部”恢复</span>` : ''}
+        </div>
+        <button type="button" class="btn btn-ghost" data-reset-quiz style="margin-top:8px">↺ 重做本学科</button>
       </div>
       <div class="quiz-list">${blocks}</div>
       <div class="quiz-done" id="quizDone"></div>`;
@@ -414,18 +430,21 @@
   }
 
   function updateQuizTop(sub) {
-    const st = subjectStats(sub);
+    const filter = state.quizFilter[sub.id];
+    const indices = (filter && filter.length) ? filter : sub.quiz.map((_, i) => i);
+    let answered = 0, right = 0;
+    indices.forEach(i => { const rec = state.answers[answerKey(sub.id, i)]; if (rec) { answered++; if (rec.ok) right++; } });
     const big = document.getElementById('quizBig');
     const info = document.getElementById('quizInfo');
     const done = document.getElementById('quizDone');
     if (!big) return;
-    big.textContent = `${st.right} / ${st.quiz}`;
-    info.textContent = `已答 ${st.answered} 题 · 正确率 ${st.answered ? pct(st.right, st.answered) + '%' : '—'}`;
+    big.textContent = `${right} / ${indices.length}`;
+    info.textContent = `已答 ${answered} 题 · 正确率 ${answered ? pct(right, answered) + '%' : '—'}`;
     if (done) {
-      if (st.answered >= st.quiz) {
-        const wrong = st.answered - st.right;
+      if (answered >= indices.length) {
+        const wrong = answered - right;
         done.classList.add('show');
-        done.innerHTML = `🎉 本学科 ${st.quiz} 题已全部完成，答对 ${st.right} 题。` + (wrong > 0 ? `做错的 ${wrong} 题已收进<a href="#/wrong" style="color:#047857;text-decoration:underline;font-weight:800">错题本</a>，建议回看对应知识精讲后再做一遍。` : '全部正确，可以回到目录挑战其他学科啦！');
+        done.innerHTML = `🎉 当前 ${indices.length} 题已全部完成，答对 ${right} 题。` + (wrong > 0 ? `做错的 ${wrong} 题已收进<a href="#/wrong" style="color:#047857;text-decoration:underline;font-weight:800">错题本</a>。` : '全部正确，再来一轮随机抽题巩固一下！');
       } else {
         done.classList.remove('show'); done.innerHTML = '';
       }
@@ -435,6 +454,7 @@
   function resetCurrentQuiz() {
     if (!currentSubject) return;
     Object.keys(state.answers).forEach(k => { if (k.indexOf(currentSubject.id + '#') === 0) delete state.answers[k]; });
+    delete state.quizFilter[currentSubject.id];
     saveState();
     updateWrongCount();
     pendingTarget = 'sec-quiz';
@@ -716,6 +736,28 @@
       if (state.answers[key]) return;
       state.answers[key] = { pick: 'viewed', ok: false }; saveState();
       markAnswer(card, sub.quiz[qi]); updateQuizTop(sub); updateWrongCount();
+      return;
+    }
+    const randomBtn = e.target.closest('[data-random-quiz]');
+    if (randomBtn) {
+      if (!currentSubject) return;
+      const sel = document.getElementById('quizCount');
+      const n = Number(sel ? sel.value : 10);
+      const total = currentSubject.quiz.length;
+      const count = n === 0 ? total : Math.min(n, total);
+      const pool = currentSubject.quiz.map((_, i) => i);
+      while (pool.length > count) pool.splice(Math.floor(Math.random() * pool.length), 1);
+      state.quizFilter[currentSubject.id] = pool;
+      saveState();
+      renderSubject(currentSubject.id);
+      return;
+    }
+    const allBtn = e.target.closest('[data-quiz-all]');
+    if (allBtn) {
+      if (!currentSubject) return;
+      delete state.quizFilter[currentSubject.id];
+      saveState();
+      renderSubject(currentSubject.id);
       return;
     }
     const resetBtn = e.target.closest('[data-reset-quiz]');
